@@ -18,7 +18,7 @@ def signup():
     users[username] = {
         "password": hash_password(password),
         "bio": bio,
-        "joined": "2025-06-06"
+        "joined": "2026-04-26"
     }
     print("Signup complete.")
 
