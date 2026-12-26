@@ -17,6 +17,9 @@ importers:
       cookie-parser:
         specifier: ^1.4.4
         version: 1.4.7
+      debug:
+        specifier: ^2.6.9
+        version: 2.6.9
       express:
         specifier: ^4.17.1
         version: 4.21.2
