@@ -197,3 +197,9 @@ Thumbs.db
 *.old
 *.orig
 *.save 
+
+# Archives
+*.zip
+
+# Flask server-side session files
+flask_session/
