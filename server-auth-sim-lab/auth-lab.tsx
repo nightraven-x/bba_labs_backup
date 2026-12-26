@@ -1,11 +1,14 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef, useCallback } from "react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Separator } from "@/components/ui/separator"
 import { Lock, Mail, RefreshCw } from "lucide-react"
+
+const TOTAL_SIMULATION_REQUESTS = 45
+const FEEDBACK_DELAY_MS = 2000
 
 interface AuthRequest {
   id: number
@@ -22,57 +25,124 @@ const initialUsers: { id: number; email: string; password: string; name: string 
   { id: 4, email: "john.doe@yahoo.com", password: "password123", name: "John Doe" },
 ].sort((a, b) => a.name.localeCompare(b.name))
 
+const shuffleRequests = (requests: AuthRequest[]): AuthRequest[] => {
+  const shuffled = [...requests]
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
+  }
+  return shuffled
+}
+
+const createUniqueToken = (runSeed: number, index: number): string => {
+  const rand = Math.random().toString(36).slice(2, 9)
+  const counter = (globalThis.crypto?.randomUUID?.().slice(0, 8) ?? `${Math.floor(Math.random() * 1_000_000)}`)
+  return `${runSeed.toString(36)}_${index}_${rand}_${counter}`
+}
+
 const generateRandomRequest = (
   existingUsers: { id: number; email: string; password: string; name: string }[],
+  forcedScenario?: "valid-signin" | "wrong-password-signin" | "nonexistent-signin" | "new-signup" | "existing-signup",
+  runSeed = 0,
+  index = 0,
 ): AuthRequest => {
-  const requestTypes: ("signin" | "signup")[] = ["signin", "signup"]
-  const type = requestTypes[Math.floor(Math.random() * requestTypes.length)]
   const domains = ["@gmail.com", "@yahoo.com"]
+  const uniqueId = runSeed * 1000 + index + Math.floor(Math.random() * 1000)
 
-  if (type === "signin") {
-    // 70% chance of using existing user, 30% chance of non-existing user
-    if (Math.random() < 0.7 && existingUsers.length > 0) {
-      const user = existingUsers[Math.floor(Math.random() * existingUsers.length)]
-      // 80% chance of correct password, 20% chance of wrong password
-      const password = Math.random() < 0.8 ? user.password : "wrongpassword"
-      return {
-        id: Date.now(),
-        type: "signin",
-        email: user.email,
-        password: password,
-      }
-    } else {
-      const domain = domains[Math.floor(Math.random() * domains.length)]
-      return {
-        id: Date.now(),
-        type: "signin",
-        email: `nonexistent${Math.floor(Math.random() * 1000)}${domain}`,
-        password: "somepassword",
-      }
-    }
-  } else {
-    // Signup request
-    // 30% chance of using existing email, 70% chance of new email
-    if (Math.random() < 0.3 && existingUsers.length > 0) {
-      const existingUser = existingUsers[Math.floor(Math.random() * existingUsers.length)]
-      return {
-        id: Date.now(),
-        type: "signup",
-        email: existingUser.email,
-        password: "newpassword123",
-        name: "New User",
-      }
-    } else {
-      const domain = domains[Math.floor(Math.random() * domains.length)]
-      return {
-        id: Date.now(),
-        type: "signup",
-        email: `newuser${Math.floor(Math.random() * 1000)}${domain}`,
-        password: "newpassword123",
-        name: `User ${Math.floor(Math.random() * 1000)}`,
-      }
+  const pickScenario = (): typeof forcedScenario => {
+    if (forcedScenario) return forcedScenario
+    const roll = Math.random()
+    if (roll < 0.25) return "valid-signin"
+    if (roll < 0.45) return "wrong-password-signin"
+    if (roll < 0.62) return "nonexistent-signin"
+    if (roll < 0.84) return "new-signup"
+    return "existing-signup"
+  }
+
+  const scenario = pickScenario()
+  const token = createUniqueToken(runSeed, index)
+
+  if (scenario === "valid-signin" && existingUsers.length > 0) {
+    const user = existingUsers[Math.floor(Math.random() * existingUsers.length)]
+    return {
+      id: uniqueId,
+      type: "signin",
+      email: user.email,
+      password: user.password,
     }
   }
+
+  if (scenario === "wrong-password-signin" && existingUsers.length > 0) {
+    const user = existingUsers[Math.floor(Math.random() * existingUsers.length)]
+    return {
+      id: uniqueId,
+      type: "signin",
+      email: user.email,
+      password: `wrongpassword_${index + 1}_${Math.floor(Math.random() * 900 + 100)}`,
+    }
+  }
+
+  if (scenario === "nonexistent-signin") {
+    const domain = domains[Math.floor(Math.random() * domains.length)]
+    return {
+      id: uniqueId,
+      type: "signin",
+      email: `nonexistent_${token}${domain}`,
+      password: "somepassword",
+    }
+  }
+
+  if (scenario === "existing-signup" && existingUsers.length > 0) {
+    const existingUser = existingUsers[Math.floor(Math.random() * existingUsers.length)]
+    return {
+      id: uniqueId,
+      type: "signup",
+      email: existingUser.email,
+      password: "newpassword123",
+      name: "New User",
+    }
+  }
+
+  const domain = domains[Math.floor(Math.random() * domains.length)]
+  return {
+    id: uniqueId,
+    type: "signup",
+    email: `newuser_${token}${domain}`,
+    password: "newpassword123",
+    name: `User ${Math.floor(Math.random() * 9000 + 1000)}`,
+  }
+}
+
+const generateSimulationSet = (
+  existingUsers: { id: number; email: string; password: string; name: string }[],
+  runSeed: number,
+): AuthRequest[] => {
+  // Exact 45-request balanced mix covering all 5 required scenarios:
+  // - 11 valid signins (existing user + correct password)
+  // - 9 invalid-password signins (existing user + wrong password)
+  // - 8 nonexistent-user signins
+  // - 10 new-email signups
+  // - 7 existing-email signups
+  const blueprint: Array<{
+    scenario: "valid-signin" | "wrong-password-signin" | "nonexistent-signin" | "new-signup" | "existing-signup"
+    count: number
+  }> = [
+    { scenario: "valid-signin", count: 11 },
+    { scenario: "wrong-password-signin", count: 9 },
+    { scenario: "nonexistent-signin", count: 8 },
+    { scenario: "new-signup", count: 10 },
+    { scenario: "existing-signup", count: 7 },
+  ]
+
+  const requests: AuthRequest[] = []
+  let idx = 0
+  for (const item of blueprint) {
+    for (let c = 0; c < item.count; c++) {
+      requests.push(generateRandomRequest(existingUsers, item.scenario, runSeed, idx++))
+    }
+  }
+
+  return shuffleRequests(requests.slice(0, TOTAL_SIMULATION_REQUESTS))
 }
 
 export default function AuthLab() {
@@ -83,31 +153,76 @@ export default function AuthLab() {
   const [totalRequests, setTotalRequests] = useState(0)
   const [feedback, setFeedback] = useState<string>("")
   const [feedbackType, setFeedbackType] = useState<"correct" | "incorrect" | "">("")
+  const [isProcessing, setIsProcessing] = useState(false)
+  const [isCompleted, setIsCompleted] = useState(false)
 
-  // Initialize with some requests
-  useEffect(() => {
-    const initialRequests = Array.from({ length: 5 }, () => generateRandomRequest(users))
-    setRequestQueue(initialRequests)
-    setCurrentRequest(initialRequests[0])
+  const runCounterRef = useRef(0)
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const isProcessingRef = useRef(false)
+  const queueRef = useRef<AuthRequest[]>([])
+  const answeredRef = useRef(0)
+  const scoreRef = useRef(0)
+
+  const clearPendingTimer = useCallback(() => {
+    if (timeoutRef.current !== null) {
+      clearTimeout(timeoutRef.current)
+      timeoutRef.current = null
+    }
   }, [])
 
+  const initializeSimulation = useCallback(() => {
+    clearPendingTimer()
+    runCounterRef.current += 1
+    const runSeed = Date.now() + runCounterRef.current * 10000
+    const simulationRequests = generateSimulationSet(initialUsers, runSeed)
+
+    queueRef.current = simulationRequests
+    answeredRef.current = 0
+    scoreRef.current = 0
+    isProcessingRef.current = false
+
+    setUsers(initialUsers.map((u) => ({ ...u })))
+    setRequestQueue(simulationRequests)
+    setCurrentRequest(simulationRequests[0] ?? null)
+    setScore(0)
+    setTotalRequests(0)
+    setFeedback("")
+    setFeedbackType("")
+    setIsProcessing(false)
+    setIsCompleted(false)
+  }, [clearPendingTimer])
+
+  useEffect(() => {
+    initializeSimulation()
+    return () => {
+      clearPendingTimer()
+    }
+  }, [initializeSimulation, clearPendingTimer])
+
+  // Preserved signature for finite-simulation compatibility; never generates beyond 45.
   const addNewRequest = () => {
-    const newRequest = generateRandomRequest(users)
-    setRequestQueue((prev) => [...prev, newRequest])
+    return
   }
 
-  const processNextRequest = () => {
-    setRequestQueue((prev) => prev.slice(1))
-    if (requestQueue.length > 1) {
-      setCurrentRequest(requestQueue[1])
-    } else {
-      addNewRequest()
+  const processNextRequest = useCallback(() => {
+    const remaining = queueRef.current.slice(1)
+    queueRef.current = remaining
+    setRequestQueue(remaining)
+
+    if (answeredRef.current >= TOTAL_SIMULATION_REQUESTS || remaining.length === 0) {
       setCurrentRequest(null)
-      setTimeout(() => {
-        setCurrentRequest(requestQueue[0])
-      }, 100)
+      setIsCompleted(true)
+      setIsProcessing(false)
+      isProcessingRef.current = false
+      return
     }
-  }
+
+    setCurrentRequest(remaining[0])
+    setFeedback("")
+    setFeedbackType("")
+    setIsProcessing(false)
+    isProcessingRef.current = false
+  }, [])
 
   const isCorrectDecision = (request: AuthRequest, decision: "accept" | "deny"): boolean => {
     if (request.type === "signin") {
@@ -133,26 +248,39 @@ export default function AuthLab() {
   }
 
   const handleDecision = (decision: "accept" | "deny") => {
-    if (!currentRequest) return
+    if (isProcessingRef.current || isCompleted || !currentRequest) return
+    if (answeredRef.current >= TOTAL_SIMULATION_REQUESTS) return
 
-    const isCorrect = isCorrectDecision(currentRequest, decision)
-    setTotalRequests((prev) => prev + 1)
+    isProcessingRef.current = true
+    setIsProcessing(true)
 
+    const activeRequest = currentRequest
+    const isCorrect = isCorrectDecision(activeRequest, decision)
+
+    const nextTotal = answeredRef.current + 1
+    answeredRef.current = nextTotal
+    setTotalRequests(nextTotal)
+
+    let nextScore = scoreRef.current
     if (isCorrect) {
-      setScore((prev) => prev + 1)
+      nextScore += 1
+      scoreRef.current = nextScore
+      setScore(nextScore)
       setFeedbackType("correct")
 
-      if (currentRequest.type === "signup" && decision === "accept") {
-        // Add new user to database
-        const newUser: { id: number; email: string; password: string; name: string } = {
-          id: users.length + 1,
-          email: currentRequest.email,
-          password: currentRequest.password,
-          name: currentRequest.name || "Unknown",
-        }
-        setUsers((prev) => [...prev, newUser])
+      if (activeRequest.type === "signup" && decision === "accept") {
+        setUsers((prev) => {
+          if (prev.some((u) => u.email === activeRequest.email)) return prev
+          const newUser: { id: number; email: string; password: string; name: string } = {
+            id: prev.length + 1,
+            email: activeRequest.email,
+            password: activeRequest.password,
+            name: activeRequest.name || "Unknown",
+          }
+          return [...prev, newUser]
+        })
         setFeedback("✅ Correct! New user added to database.")
-      } else if (currentRequest.type === "signin" && decision === "accept") {
+      } else if (activeRequest.type === "signin" && decision === "accept") {
         setFeedback("✅ Correct! User authenticated successfully.")
       } else {
         setFeedback("✅ Correct! Request properly denied.")
@@ -160,17 +288,17 @@ export default function AuthLab() {
     } else {
       setFeedbackType("incorrect")
 
-      if (currentRequest.type === "signin") {
-        const user = users.find((u) => u.email === currentRequest.email)
+      if (activeRequest.type === "signin") {
+        const user = users.find((u) => u.email === activeRequest.email)
         if (!user) {
           setFeedback("❌ Wrong! User doesn't exist - should deny signin.")
-        } else if (user.password !== currentRequest.password) {
+        } else if (user.password !== activeRequest.password) {
           setFeedback("❌ Wrong! Password is incorrect - should deny signin.")
         } else {
           setFeedback("❌ Wrong! Valid credentials - should accept signin.")
         }
       } else {
-        const userExists = users.some((u) => u.email === currentRequest.email)
+        const userExists = users.some((u) => u.email === activeRequest.email)
         if (userExists) {
           setFeedback("❌ Wrong! Email already exists - should deny signup.")
         } else {
@@ -179,27 +307,28 @@ export default function AuthLab() {
       }
     }
 
-    // Add new request to queue
-    addNewRequest()
+    const isFinalQuestion = nextTotal >= TOTAL_SIMULATION_REQUESTS
 
-    // Process next request after a delay
-    setTimeout(() => {
+    clearPendingTimer()
+    timeoutRef.current = setTimeout(() => {
+      if (isFinalQuestion) {
+        queueRef.current = []
+        setRequestQueue([])
+        setCurrentRequest(null)
+        setIsCompleted(true)
+        setIsProcessing(false)
+        isProcessingRef.current = false
+        return
+      }
       processNextRequest()
-      setFeedback("")
-      setFeedbackType("")
-    }, 2000)
+    }, FEEDBACK_DELAY_MS)
   }
 
   const resetLab = () => {
-    setUsers(initialUsers)
-    setScore(0)
-    setTotalRequests(0)
-    setFeedback("")
-    setFeedbackType("")
-    const newRequests = Array.from({ length: 5 }, () => generateRandomRequest(initialUsers))
-    setRequestQueue(newRequests)
-    setCurrentRequest(newRequests[0])
+    initializeSimulation()
   }
+
+  const accuracy = totalRequests > 0 ? Math.round((score / totalRequests) * 100) : 0
 
   return (
     <div className="max-w-6xl mx-auto p-6 space-y-6 bg-gradient-to-br from-blue-50 via-purple-50 to-pink-50 min-h-screen">
@@ -249,13 +378,13 @@ export default function AuthLab() {
               <div className="text-sm text-green-700 font-medium">Correct</div>
             </div>
             <div className="text-center p-4 bg-blue-100 rounded-lg border border-blue-200">
-              <div className="text-3xl font-bold text-blue-600">{totalRequests}</div>
+              <div className="text-3xl font-bold text-blue-600">
+                {totalRequests}/{TOTAL_SIMULATION_REQUESTS}
+              </div>
               <div className="text-sm text-blue-700 font-medium">Total</div>
             </div>
             <div className="text-center p-4 bg-purple-100 rounded-lg border border-purple-200">
-              <div className="text-3xl font-bold text-purple-600">
-                {totalRequests > 0 ? Math.round((score / totalRequests) * 100) : 0}%
-              </div>
+              <div className="text-3xl font-bold text-purple-600">{accuracy}%</div>
               <div className="text-sm text-purple-700 font-medium">Accuracy</div>
             </div>
           </div>
@@ -279,7 +408,11 @@ export default function AuthLab() {
               <Lock className="h-5 w-5" />
               Current Request
             </CardTitle>
-            <CardDescription className="text-purple-600">Queue: {requestQueue.length} requests pending</CardDescription>
+            <CardDescription className="text-purple-600">
+              {isCompleted
+                ? `Completed ${TOTAL_SIMULATION_REQUESTS}/${TOTAL_SIMULATION_REQUESTS} requests`
+                : `Queue: ${Math.max(0, requestQueue.length - 1)} requests pending`}
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4 p-6">
             {currentRequest ? (
@@ -318,13 +451,20 @@ export default function AuthLab() {
                 <div className="flex gap-3">
                   <Button
                     onClick={() => handleDecision("accept")}
+                    disabled={isProcessing || isCompleted}
                     className="flex-1 bg-green-600 hover:bg-green-700 text-white border-0"
                     size="lg"
                   >
                     <Lock className="h-4 w-4 mr-2" />
                     Accept
                   </Button>
-                  <Button onClick={() => handleDecision("deny")} className="flex-1" variant="destructive" size="lg">
+                  <Button
+                    onClick={() => handleDecision("deny")}
+                    disabled={isProcessing || isCompleted}
+                    className="flex-1"
+                    variant="destructive"
+                    size="lg"
+                  >
                     <Lock className="h-4 w-4 mr-2" />
                     Deny
                   </Button>
@@ -342,6 +482,23 @@ export default function AuthLab() {
                   </div>
                 )}
               </>
+            ) : isCompleted ? (
+              <div className="space-y-3 py-6 text-center">
+                <div className="p-4 rounded-lg bg-green-50 text-green-800 border border-green-200 font-medium">
+                  Simulation complete! Final Score: {score}/{TOTAL_SIMULATION_REQUESTS} ({accuracy}% accuracy).
+                </div>
+                {feedback && (
+                  <div
+                    className={`p-3 rounded-lg text-sm font-medium ${
+                      feedbackType === "correct"
+                        ? "bg-green-50 text-green-800 border border-green-200"
+                        : "bg-red-50 text-red-800 border border-red-200"
+                    }`}
+                  >
+                    {feedback}
+                  </div>
+                )}
+              </div>
             ) : (
               <div className="text-center py-8 text-muted-foreground">Loading next request...</div>
             )}
